@@ -498,6 +498,9 @@ public:
     void touch(T &item, std::uint64_t now) noexcept
     {
         static_cast<Deadline &>(item).at_ = now + timeout_;
+        if (list_.back() == &item) {
+            return;
+        }
         if (static_cast<ListNode<DeadlineTag> &>(item).linked()) {
             list_.move_to_back(item);
         } else {
