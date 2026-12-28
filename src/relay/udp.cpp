@@ -453,8 +453,17 @@ UdpSession *UdpRelay::session_for(std::uint8_t listener, const sockaddr_storage 
 {
     std::array<std::byte, sizeof(int) + sizeof(sockaddr_storage)> raw{};
     std::memcpy(raw.data(), &family, sizeof(int));
-    std::memcpy(raw.data() + sizeof(int), &client, sizeof(sockaddr_storage));
-    auto key = Key::from(raw);
+    // recvfrom fills only the address for this family. Skip the zero
+    // padding of sockaddr_storage on the local SOCKS path.
+    std::size_t len = sizeof(client);
+    if (config_.kind == Kind::local) {
+        len = sockaddr_size(reinterpret_cast<const sockaddr *>(&client));
+        if (len == 0) {
+            return nullptr;
+        }
+    }
+    std::memcpy(raw.data() + sizeof(int), &client, len);
+    auto key = Key::from({ raw.data(), sizeof(int) + len });
     if (!key) {
         return nullptr;
     }
@@ -480,7 +489,7 @@ UdpSession *UdpRelay::session_for(std::uint8_t listener, const sockaddr_storage 
     }
     s.client_  = client;
     s.key_     = raw;
-    s.key_len_ = static_cast<std::uint8_t>(raw.size());
+    s.key_len_ = static_cast<std::uint8_t>(key->size());
     (void)s.socket_.want(event::readable);
     // Evict only once the replacement exists, so a failure above loses no
     // live mapping.
@@ -499,7 +508,7 @@ void UdpRelay::expire(UdpSession &session) noexcept
     if (verbose) {
         LOGI("[udp] connection timeout");
     }
-    if (auto key = Key::from(session.key_)) {
+    if (auto key = Key::from({ session.key_.data(), session.key_len_ })) {
         (void)sessions_.take(*key); // the PoolPtr dies here and closes the session
     }
 }
@@ -507,8 +516,8 @@ void UdpRelay::expire(UdpSession &session) noexcept
 void UdpRelay::client_packet(Listener &listener, const sockaddr_storage &from, std::span<std::uint8_t> packet,
                              const sockaddr_storage *original_dst) noexcept
 {
-    // Build [target address][payload] in out_.
-    std::size_t n = 0;
+    std::span<const std::uint8_t> plain;
+    std::span<std::uint8_t> wire = in_;
     if (config_.kind == Kind::local) {
 #ifdef __ANDROID__
         if (config_.tx != nullptr) {
@@ -524,12 +533,13 @@ void UdpRelay::client_packet(Listener &listener, const sockaddr_storage &from, s
             return;
         }
         SocksTarget target;
-        if (parse_socks_addr(packet.subspan(3), target) != ParseResult::complete) {
+        if (parse_socks_addr(packet.subspan(3), target, false) != ParseResult::complete) {
             LOGE("[udp] invalid header");
             return;
         }
-        n = packet.size() - 3;
-        std::memcpy(out_.data(), packet.data() + 3, n);
+        // The SOCKS body already contains [target address][payload].
+        plain = packet.subspan(3);
+        wire  = { out_.data(), in_.size() };
     } else {
         std::size_t header = 0;
         if (config_.kind == Kind::tunnel) {
@@ -543,7 +553,7 @@ void UdpRelay::client_packet(Listener &listener, const sockaddr_storage &from, s
             }
         }
         std::memcpy(out_.data() + header, packet.data(), packet.size());
-        n = header + packet.size();
+        plain = { out_.data(), header + packet.size() };
     }
     UdpSession *session = session_for(listener.index, from, config_.remote.ss_family);
     if (session == nullptr) {
@@ -552,24 +562,26 @@ void UdpRelay::client_packet(Listener &listener, const sockaddr_storage &from, s
     idle_.touch(*session, loop_->now());
     schedule();
 
-    // Seal into in_ (the received packet is no longer needed).
-    std::span<const std::uint8_t> plain(out_.data(), n);
     Result<std::size_t> sealed = fail(Errc::config);
     if (const crypto::MasterKey *master = method_->aead()) {
-        sealed = crypto::aead_udp_seal(*master, plain, in_, crypto::ReplayFilter::ppbloom());
+        sealed = crypto::aead_udp_seal(*master, plain, wire, crypto::ReplayFilter::ppbloom());
     } else if (const crypto::Psk *psk = method_->psk()) {
-        if (n + crypto::udp2022_overhead(*psk, Role::client) <= in_.size()) {
-            sealed = crypto::udp2022_seal(*psk, Role::client, session->client2022_, plain, in_);
+        if (plain.size() + crypto::udp2022_overhead(*psk, Role::client) <= wire.size()) {
+            sealed = crypto::udp2022_seal(*psk, Role::client, session->client2022_, plain, wire);
         }
     }
     if (!sealed) {
         return; // drop the packet silently
     }
     const sockaddr *remote = reinterpret_cast<const sockaddr *>(&config_.remote);
-    if (sendto(session->socket_.fd(), reinterpret_cast<const char *>(in_.data()), *sealed, 0, remote,
+    if (sendto(session->socket_.fd(), reinterpret_cast<const char *>(wire.data()), *sealed, 0, remote,
                sockaddr_size(remote))
         == -1) {
-        ERROR("[udp] server_recv_sendto");
+        // Match the reply path on transient local relay backpressure.
+        const int err = ss_socket_error();
+        if (config_.kind != Kind::local || (err != EAGAIN && err != EWOULDBLOCK)) {
+            ERROR("[udp] server_recv_sendto");
+        }
     }
 }
 
@@ -812,13 +824,17 @@ void UdpRelay::reply(UdpSession &session) noexcept
             }
             datagram = { in_.data(), *sealed };
         } else {
+            // Reserve the SOCKS prefix before decoding. Keep the same
+            // alignment as out_ even on strict-alignment architectures.
+            const bool local = config_.kind == Kind::local;
+            auto body = std::span(out_).subspan(local ? 8 : 0);
             Result<std::size_t> opened = fail(Errc::config);
             if (const crypto::MasterKey *master = method_->aead()) {
-                opened = crypto::aead_udp_open(*master, packet, out_, crypto::ReplayFilter::ppbloom());
+                opened = crypto::aead_udp_open(*master, packet, body, crypto::ReplayFilter::ppbloom());
             } else if (const crypto::Psk *psk = method_->psk()) {
-                auto pkt = crypto::udp2022_decrypt(*psk, packet, out_);
+                auto pkt = crypto::udp2022_decrypt(*psk, packet, body);
                 if (pkt) {
-                    opened = crypto::udp2022_accept(Role::client, session.client2022_, *pkt, out_,
+                    opened = crypto::udp2022_accept(Role::client, session.client2022_, *pkt, body,
                                                     static_cast<std::uint64_t>(std::time(nullptr)));
                 }
             }
@@ -827,11 +843,11 @@ void UdpRelay::reply(UdpSession &session) noexcept
                 continue;
             }
             SocksTarget target;
-            if (parse_socks_addr({ out_.data(), *opened }, target) != ParseResult::complete) {
+            if (parse_socks_addr(body.first(*opened), target, false) != ParseResult::complete) {
                 LOGE("[udp] error in parse header");
                 continue;
             }
-            if (config_.kind == Kind::local) {
+            if (local) {
 #ifdef __ANDROID__
                 if (config_.rx != nullptr) {
                     *config_.rx += *opened;
@@ -841,9 +857,9 @@ void UdpRelay::reply(UdpSession &session) noexcept
                 }
 #endif
                 // SOCKS5 UDP reply: RSV(2) FRAG(1) then address and payload.
-                std::memmove(out_.data() + 3, out_.data(), *opened);
-                out_[0] = out_[1] = out_[2] = 0;
-                datagram                    = { out_.data(), *opened + 3 };
+                auto *prefix = body.data() - 3;
+                prefix[0] = prefix[1] = prefix[2] = 0;
+                datagram = { prefix, *opened + 3 };
             } else {
                 datagram = { out_.data() + target.length, *opened - target.length };
                 if (config_.kind == Kind::redir) {

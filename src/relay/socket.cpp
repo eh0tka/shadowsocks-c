@@ -287,7 +287,7 @@ std::size_t encode_socks_host(const char *host, std::uint16_t port, std::uint8_t
     return at + 2;
 }
 
-ParseResult parse_socks_addr(std::span<const std::uint8_t> in, SocksTarget &out) noexcept
+ParseResult parse_socks_addr(std::span<const std::uint8_t> in, SocksTarget &out, bool format_ip) noexcept
 {
     if (in.empty()) {
         return ParseResult::need_more;
@@ -304,7 +304,9 @@ ParseResult parse_socks_addr(std::span<const std::uint8_t> in, SocksTarget &out)
         sa->sin_family = AF_INET;
         std::memcpy(&sa->sin_addr, in.data() + 1, 4);
         std::memcpy(&sa->sin_port, in.data() + 5, 2);
-        ss_inet_ntop(AF_INET, &sa->sin_addr, out.host, sizeof(out.host));
+        if (format_ip) {
+            ss_inet_ntop(AF_INET, &sa->sin_addr, out.host, sizeof(out.host));
+        }
         at += 4;
         break;
     }
@@ -316,7 +318,9 @@ ParseResult parse_socks_addr(std::span<const std::uint8_t> in, SocksTarget &out)
         sa->sin6_family = AF_INET6;
         std::memcpy(&sa->sin6_addr, in.data() + 1, 16);
         std::memcpy(&sa->sin6_port, in.data() + 17, 2);
-        ss_inet_ntop(AF_INET6, &sa->sin6_addr, out.host, sizeof(out.host));
+        if (format_ip) {
+            ss_inet_ntop(AF_INET6, &sa->sin6_addr, out.host, sizeof(out.host));
+        }
         at += 16;
         break;
     }

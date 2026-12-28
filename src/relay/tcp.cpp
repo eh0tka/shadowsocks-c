@@ -682,6 +682,9 @@ Flow Connection::socks_request() noexcept
         send_reply(client_.fd(), reply, 3 + n);
         handshake_.clear();
         stage_ = Stage::udp_assoc;
+        // UDP traffic has its own timer. The control channel has completed
+        // its handshake and may stay silent for the entire association.
+        relay_->set_deadline(*this, Timed::idle);
         update_interest();
         return Flow::proceed;
     }
@@ -1030,7 +1033,7 @@ Connection::Pull Connection::flush(ss_socket_t fd, LeasedBuffer &src) noexcept
         }
         return Pull::error;
     }
-    (void)src.consume(*s);
+    (void)src.consume_for_refill(*s);
     return src.empty() ? Pull::data : Pull::again;
 }
 

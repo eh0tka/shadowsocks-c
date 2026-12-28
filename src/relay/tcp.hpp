@@ -115,12 +115,15 @@ public:
     ConstBytes readable() const noexcept { return buf_ ? std::as_const(*buf_).readable() : ConstBytes{}; }
     Bytes writable() noexcept { return lease() ? buf_->writable() : Bytes{}; }
     bool commit(std::size_t n) noexcept { return n == 0 || (buf_ && buf_->commit(n)); }
+    // A successful flush is immediately followed by pull(), which trims
+    // the lease even on EOF, a short frame or EAGAIN.
+    bool consume_for_refill(std::size_t n) noexcept
+    {
+        return buf_ ? buf_->consume(n) : n == 0;
+    }
     bool consume(std::size_t n) noexcept
     {
-        if (!buf_) {
-            return n == 0;
-        }
-        bool ok = buf_->consume(n);
+        bool ok = consume_for_refill(n);
         trim();
         return ok;
     }

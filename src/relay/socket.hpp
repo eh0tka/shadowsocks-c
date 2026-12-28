@@ -76,7 +76,8 @@ struct SocksTarget {
 enum class ParseResult : std::uint8_t { complete, need_more, invalid };
 // Parse a SOCKS5 address at the head of `in` (the shadowsocks request
 // header). The address type's upper bits are ignored, as ss-server does.
-ParseResult parse_socks_addr(std::span<const std::uint8_t> in, SocksTarget &out) noexcept;
+// UDP forwarding can skip literal IP formatting when it only needs the binary address.
+ParseResult parse_socks_addr(std::span<const std::uint8_t> in, SocksTarget &out, bool format_ip = true) noexcept;
 
 } // namespace ss::relay
 
