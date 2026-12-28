@@ -181,6 +181,21 @@ Flow TcpRelay::Listener::on_ready(int) noexcept
 void TcpRelay::accept_from(Listener &listener) noexcept
 {
     for (int i = 0; i < kAcceptBurst && !shutting_down_; ++i) {
+#ifdef SS_TRAVEL_MT
+        // Both loops share the accept queue. Leave pending clients for the
+        // other loop when our pool is full. slot_freed() resumes this poll.
+        if (pool_.full()) {
+            if (!counted_full_) {
+                counted_full_ = true;
+                ++full_pools_;
+            }
+            if (full_pools_.load() < 2) {
+                pause_accept();
+                return;
+            }
+            // Both pools full: keep the original refusal and backoff path.
+        }
+#endif
         ss_socket_t fd = ss_accept(listener.poll.fd(), nullptr, nullptr);
 #ifdef _WIN32
         if (fd == INVALID_SOCKET) {
@@ -261,6 +276,12 @@ void TcpRelay::resume_accept() noexcept
 
 void TcpRelay::slot_freed() noexcept
 {
+#ifdef SS_TRAVEL_MT
+    if (counted_full_ && !pool_.full()) {
+        counted_full_ = false;
+        --full_pools_;
+    }
+#endif
     if (accept_paused_ && !shutting_down_ && !pool_.full()) {
         resume_accept();
     }

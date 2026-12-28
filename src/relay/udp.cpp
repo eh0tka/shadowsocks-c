@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "relay/udp.hpp"
+#ifdef SS_TRAVEL_MT
+#include "relay/adapter_guard.hpp"
+#endif
 
 #include <algorithm>
 #include <cstring>
@@ -564,7 +567,12 @@ void UdpRelay::client_packet(Listener &listener, const sockaddr_storage &from, s
 
     Result<std::size_t> sealed = fail(Errc::config);
     if (const crypto::MasterKey *master = method_->aead()) {
+#ifdef SS_TRAVEL_MT
+        mt::AdapterGuard guard;
+        sealed = crypto::aead_udp_seal(*master, plain, wire, mt::shared_filter());
+#else
         sealed = crypto::aead_udp_seal(*master, plain, wire, crypto::ReplayFilter::ppbloom());
+#endif
     } else if (const crypto::Psk *psk = method_->psk()) {
         if (plain.size() + crypto::udp2022_overhead(*psk, Role::client) <= wire.size()) {
             sealed = crypto::udp2022_seal(*psk, Role::client, session->client2022_, plain, wire);
@@ -651,7 +659,12 @@ void UdpRelay::server_packet(Listener &listener, const sockaddr_storage &from, s
     Result<std::size_t> opened = fail(Errc::config);
     RefPtr<Shared2022> shared;
     if (const crypto::MasterKey *master = method_->aead()) {
+#ifdef SS_TRAVEL_MT
+        mt::AdapterGuard guard;
+        opened = crypto::aead_udp_open(*master, packet, out_, mt::shared_filter());
+#else
         opened = crypto::aead_udp_open(*master, packet, out_, crypto::ReplayFilter::ppbloom());
+#endif
     } else if (const crypto::Psk *psk = method_->psk()) {
         auto pkt = crypto::udp2022_decrypt(*psk, packet, out_);
         if (pkt) {
@@ -813,7 +826,12 @@ void UdpRelay::reply(UdpSession &session) noexcept
             std::span<const std::uint8_t> plain(out_.data(), header + packet.size());
             Result<std::size_t> sealed = fail(Errc::config);
             if (const crypto::MasterKey *master = method_->aead()) {
+#ifdef SS_TRAVEL_MT
+                mt::AdapterGuard guard;
+                sealed = crypto::aead_udp_seal(*master, plain, in_, mt::shared_filter());
+#else
                 sealed = crypto::aead_udp_seal(*master, plain, in_, crypto::ReplayFilter::ppbloom());
+#endif
             } else if (const crypto::Psk *psk = method_->psk()) {
                 if (session.server2022_ && plain.size() + crypto::udp2022_overhead(*psk, Role::server) <= in_.size()) {
                     sealed = crypto::udp2022_seal(*psk, Role::server, session.server2022_->state, plain, in_);
@@ -830,7 +848,12 @@ void UdpRelay::reply(UdpSession &session) noexcept
             auto body = std::span(out_).subspan(local ? 8 : 0);
             Result<std::size_t> opened = fail(Errc::config);
             if (const crypto::MasterKey *master = method_->aead()) {
+#ifdef SS_TRAVEL_MT
+                mt::AdapterGuard guard;
+                opened = crypto::aead_udp_open(*master, packet, body, mt::shared_filter());
+#else
                 opened = crypto::aead_udp_open(*master, packet, body, crypto::ReplayFilter::ppbloom());
+#endif
             } else if (const crypto::Psk *psk = method_->psk()) {
                 auto pkt = crypto::udp2022_decrypt(*psk, packet, body);
                 if (pkt) {

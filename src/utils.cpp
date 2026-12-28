@@ -64,8 +64,13 @@ int use_syslog = 0;
 void
 ERROR(const char *s)
 {
+#ifdef SS_TRAVEL_MT
+    const int saved = errno;
+    LOGE("%s: errno %d", s, saved);
+#else
     char *msg = strerror(errno);
     LOGE("%s: %s", s, msg);
+#endif
 }
 
 #endif
@@ -287,11 +292,15 @@ FATAL(const char *msg)
 int ss_heap_sealed            = 0;
 size_t ss_heap_late_allocations = 0;
 
+#ifdef SS_TRAVEL_MT
+#define NOTE_ALLOCATION() do { if (ss_heap_sealed) __atomic_fetch_add(&ss_heap_late_allocations, 1, __ATOMIC_RELAXED); } while (0)
+#else
 #define NOTE_ALLOCATION()             \
     do {                              \
         if (ss_heap_sealed)           \
             ss_heap_late_allocations++; \
     } while (0)
+#endif
 
 void *
 ss_malloc(size_t size)

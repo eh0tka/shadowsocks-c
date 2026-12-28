@@ -132,6 +132,15 @@ extern int use_tty;
 extern int use_syslog;
 
 #define HAS_SYSLOG
+#ifdef SS_TRAVEL_MT
+static inline struct tm *ss_log_time(const time_t *t)
+{
+    static thread_local struct tm local;
+    return localtime_r(t, &local);
+}
+#else
+#define ss_log_time localtime
+#endif
 #define TIME_FORMAT "%F %T"
 
 #define USE_TTY()                        \
@@ -156,7 +165,7 @@ extern int use_syslog;
         } else {                                                                 \
             time_t now = time(NULL);                                             \
             char timestr[20];                                                    \
-            strftime(timestr, 20, TIME_FORMAT, localtime(&now));                 \
+            strftime(timestr, 20, TIME_FORMAT, ss_log_time(&now));                 \
             if (use_tty) {                                                       \
                 fprintf(stdout, "\e[01;32m %s INFO: \e[0m" format "\n", timestr, \
                         ## __VA_ARGS__);                                         \
@@ -177,7 +186,7 @@ extern int use_syslog;
         } else {                                                                  \
             time_t now = time(NULL);                                              \
             char timestr[20];                                                     \
-            strftime(timestr, 20, TIME_FORMAT, localtime(&now));                  \
+            strftime(timestr, 20, TIME_FORMAT, ss_log_time(&now));                  \
             if (use_tty) {                                                        \
                 fprintf(stderr, "\e[01;35m %s ERROR: \e[0m" format "\n", timestr, \
                         ## __VA_ARGS__);                                          \

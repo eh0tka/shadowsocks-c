@@ -21,6 +21,9 @@
 // source only while its buffer towards the other side is empty.
 
 #include <array>
+#ifdef SS_TRAVEL_MT
+#include <atomic>
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -308,6 +311,11 @@ private:
 
     std::array<Listener, kMaxListeners> listeners_{};
     std::size_t listener_count_ = 0;
+#ifdef SS_TRAVEL_MT
+    // Only the two relays in the optional executable share this counter.
+    inline static std::atomic<unsigned> full_pools_{0};
+    bool counted_full_ = false;
+#endif
     bool accept_paused_         = false;
     std::uint64_t refused_      = 0;
     std::uint64_t last_refusal_log_ = 0;

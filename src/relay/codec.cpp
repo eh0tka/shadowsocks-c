@@ -8,6 +8,10 @@
 #include "ppbloom.h"
 #include "utils.h"
 
+#ifdef SS_TRAVEL_MT
+#include "relay/adapter_guard.hpp"
+#endif
+
 namespace ss::relay {
 
 namespace {
@@ -91,11 +95,18 @@ Method::~Method()
 
 Status Encoder::init(Method &method, bool plain, const Decoder *peer, bool printable_salt) noexcept
 {
+#ifdef SS_TRAVEL_MT
+    mt::AdapterGuard guard;
+#endif
     if (plain) {
         impl_.emplace<Plain>();
         return {};
     }
+#ifdef SS_TRAVEL_MT
+    const auto filter = mt::shared_filter();
+#else
     const crypto::ReplayFilter filter = crypto::ReplayFilter::ppbloom();
+#endif
     if (auto *master = std::get_if<crypto::MasterKey>(&method.key_)) {
         return impl_.emplace<crypto::AeadTcpEncryptor>().init(*master, filter, printable_salt);
     }
@@ -121,6 +132,9 @@ std::size_t Encoder::sealed_size(std::size_t plaintext_len) const noexcept
 
 Result<std::size_t> Encoder::seal(std::span<const std::uint8_t> plaintext, std::span<std::uint8_t> out) noexcept
 {
+#ifdef SS_TRAVEL_MT
+    mt::AdapterGuard guard;
+#endif
     if (auto *e = std::get_if<crypto::AeadTcpEncryptor>(&impl_)) {
         return e->seal(plaintext, out);
     }
@@ -146,11 +160,18 @@ std::span<const std::uint8_t> Encoder::salt_2022() const noexcept
 
 Status Decoder::init(Method &method, bool plain, const Encoder *peer) noexcept
 {
+#ifdef SS_TRAVEL_MT
+    mt::AdapterGuard guard;
+#endif
     if (plain) {
         impl_.emplace<Plain>();
         return {};
     }
+#ifdef SS_TRAVEL_MT
+    const auto filter = mt::shared_filter();
+#else
     const crypto::ReplayFilter filter = crypto::ReplayFilter::ppbloom();
+#endif
     if (auto *master = std::get_if<crypto::MasterKey>(&method.key_)) {
         return impl_.emplace<crypto::AeadTcpDecryptor>().init(*master, filter);
     }
@@ -179,6 +200,9 @@ std::size_t Decoder::accept_limit() const noexcept
 
 Result<Decoder::Step> Decoder::decrypt(std::span<const std::uint8_t> in, std::span<std::uint8_t> out) noexcept
 {
+#ifdef SS_TRAVEL_MT
+    mt::AdapterGuard guard;
+#endif
     auto convert = [](auto step) -> Result<Step> {
         if (!step) {
             return fail(step.error());
